@@ -1,0 +1,80 @@
+# ===========================
+# Node.js / npm
+# ===========================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+package-lock.json
+
+# ===========================
+# Environment & Secrets
+# ===========================
+!.env.example
+*.pem
+*.key
+*.cert
+
+# ===========================
+# TypeScript / Build Output
+# ===========================
+dist/
+build/
+out/
+*.js.map
+*.d.ts.map
+
+# ===========================
+# Prisma
+# ===========================
+# Keep schema and migrations, ignore generated client
+prisma/generated/
+
+# ===========================
+# File Uploads
+# ===========================
+uploads/
+
+# ===========================
+# Logs
+# ===========================
+logs/
+*.log
+*.log.*
+
+# ===========================
+# OS / System Files
+# ===========================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===========================
+# IDE & Editor
+# ===========================
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+.idea/
+*.sublime-workspace
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# ===========================
+# Testing & Coverage
+# ===========================
+coverage/
+.nyc_output/
+jest.config.local.*
+
+# ===========================
+# Miscellaneous
+# ===========================
+*.tmp
+*.bak
+*.swp
+.cache/
+config.bat

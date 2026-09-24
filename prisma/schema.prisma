@@ -1,0 +1,670 @@
+// LPMS - Legal Practice & Case Management System Prisma Schema
+// Designed for MySQL 8.0+ / 9.0+
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// -------------------------------------------------------------
+// 1. AUTHENTICATION & ACCESS CONTROL (RBAC)
+// -------------------------------------------------------------
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String
+  fullName     String
+  phone        String?
+  role         String    @default("ATTORNEY") // ADMIN, PARTNER, ATTORNEY, JUNIOR, SECRETARY, ACCOUNTS, READONLY
+  avatarUrl    String?
+  status       String    @default("ACTIVE")   // ACTIVE, INACTIVE, SUSPENDED
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations
+  userRoles            UserRole[]
+  appointments         Appointment[]            @relation("AttorneyAppointments")
+  leadMatters          Matter[]                 @relation("LeadAttorneyMatters")
+  juniorMatters        Matter[]                 @relation("JuniorAttorneyMatters")
+  matterStaff          MatterStaff[]
+  assignedTasks        Task[]                   @relation("AssignedUserTasks")
+  createdTasks         Task[]                   @relation("CreatedUserTasks")
+  calendarEvents       CalendarEvent[]
+  uploadedDocs         Document[]               @relation("UploadedDocs")
+  uploadedDocVersions  DocumentVersion[]
+  custodyDocs          PhysicalDocumentRegister[] @relation("ReceivedByStaff")
+  createdInvoices      Invoice[]
+  recordedPayments     Payment[]
+  issuedReceipts       Receipt[]
+  recordedComms        Communication[]
+  auditLogs            AuditLog[]
+  notifications        Notification[]
+  recordedFees         Fee[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  code        String           @unique
+  description String?
+  isSystem    Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  permissions RolePermission[]
+  userRoles   UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid())
+  code        String           @unique // e.g. MATTER_CREATE, FINANCE_VIEW
+  name        String
+  description String?
+  category    String           // e.g. CLIENT, MATTER, FINANCE, ADMIN
+
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String     @id @default(uuid())
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id     String @id @default(uuid())
+  userId String
+  roleId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+// -------------------------------------------------------------
+// 2. CLIENT & INTAKE MANAGEMENT
+// -------------------------------------------------------------
+
+model Client {
+  id                     String          @id @default(uuid())
+  clientNumber           String          @unique // e.g. CLI-2026-0001
+  type                   String          @default("INDIVIDUAL") // INDIVIDUAL, CORPORATE
+  name                   String
+  nicOrPassport          String?
+  phone                  String
+  email                  String?
+  address                String?         @db.Text
+  city                   String?
+  companyName            String?
+  companyRegNo           String?
+  contactPerson          String?
+  preferredContactMethod String          @default("PHONE") // PHONE, EMAIL, WHATSAPP, POST
+  notes                  String?         @db.Text
+  status                 String          @default("ACTIVE") // ACTIVE, INACTIVE, BLACKLISTED
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  // Relations
+  contacts               ClientContact[]
+  appointments           Appointment[]
+  matters                Matter[]
+  invoices               Invoice[]
+  payments               Payment[]
+  communications         Communication[]
+
+  @@map("clients")
+}
+
+model ClientContact {
+  id          String   @id @default(uuid())
+  clientId    String
+  name        String
+  designation String?
+  phone       String?
+  email       String?
+  isPrimary   Boolean  @default(false)
+  notes       String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@map("client_contacts")
+}
+
+model Appointment {
+  id                 String    @id @default(uuid())
+  appointmentNumber  String    @unique // e.g. APT-2026-0001
+  clientId           String?
+  clientName         String?
+  clientPhone        String?
+  clientEmail        String?
+  attorneyId         String
+  appointmentDate    DateTime
+  appointmentTime    String
+  durationMinutes    Int       @default(30)
+  purpose            String    @db.Text
+  type               String    @default("INITIAL_CONSULTATION") // INITIAL_CONSULTATION, CASE_DISCUSSION, SIGNING, GENERAL
+  status             String    @default("SCHEDULED") // SCHEDULED, CONFIRMED, COMPLETED, CANCELLED, NO_SHOW
+  notes              String?   @db.Text
+  cancellationReason String?   @db.Text
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  client             Client?   @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  attorney           User      @relation("AttorneyAppointments", fields: [attorneyId], references: [id])
+  calendarEvents     CalendarEvent[]
+
+  @@map("appointments")
+}
+
+// -------------------------------------------------------------
+// 3. MATTER / CASE MANAGEMENT (CORE OPERATIONAL HUB)
+// -------------------------------------------------------------
+
+model Matter {
+  id                 String          @id @default(uuid())
+  matterNumber       String          @unique // e.g. MAT-2026-0045
+  title              String
+  category           String          // e.g. LAND_DISPUTE, COMMERCIAL, FAMILY, CRIMINAL, LABOUR, CONSTITUTIONAL
+  description        String?         @db.Text
+  clientId           String
+  leadAttorneyId     String
+  juniorAttorneyId   String?
+  secretaryId        String?
+  stage              String          @default("INTAKE") // INTAKE, PLEADINGS, DISCOVERY, TRIAL, JUDGEMENT, APPEAL, EXECUTION, CLOSED
+  status             String          @default("ACTIVE") // ACTIVE, PENDING, SUSPENDED, CLOSED, ARCHIVED
+  priority           String          @default("MEDIUM") // HIGH, MEDIUM, LOW
+  clientRole         String?         // PLAINTIFF, DEFENDANT, PETITIONER, RESPONDENT, ACCUSED, APPELLANT
+  opposingParty      String?
+  opposingCounsel    String?
+  courtJurisdiction  String?
+  officialCaseNumber String?
+  openedDate         DateTime        @default(now())
+  closedDate         DateTime?
+  archiveLocation    String?
+  feeArrangement     String          @default("FIXED") // FIXED, HOURLY, RETAINER, CONTINGENCY
+  agreedFee          Decimal?        @db.Decimal(12, 2)
+  notes              String?         @db.Text
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  // Relations
+  client             Client          @relation(fields: [clientId], references: [id])
+  leadAttorney       User            @relation("LeadAttorneyMatters", fields: [leadAttorneyId], references: [id])
+  juniorAttorney     User?           @relation("JuniorAttorneyMatters", fields: [juniorAttorneyId], references: [id])
+  staff              MatterStaff[]
+  parties            MatterParty[]
+  courtCases         CourtCase[]
+  documents          Document[]
+  physicalDocuments  PhysicalDocumentRegister[]
+  tasks              Task[]
+  calendarEvents     CalendarEvent[]
+  communications     Communication[]
+  fees               Fee[]
+  expenses           Expense[]
+  invoices           Invoice[]
+  payments           Payment[]
+  timelineEvents     MatterTimeline[]
+
+  @@map("matters")
+}
+
+model MatterStaff {
+  id           String   @id @default(uuid())
+  matterId     String
+  userId       String
+  roleInMatter String   // LEAD_COUNSEL, CO_COUNSEL, JUNIOR, LEGAL_ASSISTANT, RESEARCHER
+  assignedDate DateTime @default(now())
+
+  matter       Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([matterId, userId])
+  @@map("matter_staff")
+}
+
+model MatterParty {
+  id          String   @id @default(uuid())
+  matterId    String
+  name        String
+  role        String   // OPPOSING_PARTY, OPPOSING_COUNSEL, WITNESS, EXPERT, THIRD_PARTY
+  contactInfo String?  @db.Text
+  notes       String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+
+  @@map("matter_parties")
+}
+
+model MatterTimeline {
+  id          String   @id @default(uuid())
+  matterId    String
+  title       String
+  description String?  @db.Text
+  eventType   String   // INTAKE, COURT_HEARING, DOCUMENT_UPLOAD, ORDER_ISSUED, PAYMENT_RECEIVED, TASK_COMPLETED, STATUS_CHANGE
+  eventDate   DateTime @default(now())
+  referenceId String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+
+  @@map("matter_timeline")
+}
+
+// -------------------------------------------------------------
+// 4. COURTS, CASES & HEARINGS
+// -------------------------------------------------------------
+
+model Court {
+  id            String      @id @default(uuid())
+  name          String      // Supreme Court, Court of Appeal, High Court Colombo, District Court, etc.
+  location      String
+  jurisdiction  String      // COMMERCIAL, CIVIL, CRIMINAL, APPELLATE, LABOUR
+  courtroomNo   String?
+  judgeName     String?
+  contactNumber String?
+  notes         String?     @db.Text
+  createdAt     DateTime    @default(now())
+
+  courtCases    CourtCase[]
+
+  @@map("courts")
+}
+
+model CourtCase {
+  id                 String    @id @default(uuid())
+  matterId           String
+  courtId            String
+  officialCaseNumber String    // e.g. DSP/0124/2026
+  caseType           String    // CIVIL_APPEAL, SUMMARY_TRIAL, MONEY_RECOVERY, LAND_PARTITION
+  clientRole         String    // PLAINTIFF, DEFENDANT, PETITIONER, RESPONDENT, APPELLANT
+  plaintiff          String?
+  defendant          String?
+  opposingParty      String?
+  opposingCounsel    String?
+  filingDate         DateTime?
+  currentStage       String    @default("TRIAL") // MOTION, OBJECTION, TRIAL, ARGUMENT, JUDGEMENT, APPEAL
+  assignedAttorneyId String?
+  status             String    @default("ACTIVE") // ACTIVE, ADJOURNED, DISPOSED, APPEALED
+  notes              String?   @db.Text
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  matter             Matter    @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  court              Court     @relation(fields: [courtId], references: [id])
+  hearings           Hearing[]
+  tasks              Task[]
+  calendarEvents     CalendarEvent[]
+
+  @@map("court_cases")
+}
+
+model Hearing {
+  id                    String          @id @default(uuid())
+  courtCaseId           String
+  hearingDate           DateTime
+  hearingTime           String?
+  purpose               String          // TRIAL, INQUIRY, MOTION, SUPPORT, ARGUMENT, JUDGEMENT, CALLING
+  appearingAttorneyId   String?
+  courtroom             String?
+  judgeName             String?
+  outcomeSummary        String?         @db.Text
+  courtDirections       String?         @db.Text
+  clientActionsRequired String?         @db.Text
+  staffActionsRequired  String?         @db.Text
+  nextHearingDate       DateTime?
+  nextHearingPurpose    String?
+  status                String          @default("SCHEDULED") // SCHEDULED, ADJOURNED, COMPLETED, CANCELLED
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+
+  courtCase             CourtCase       @relation(fields: [courtCaseId], references: [id], onDelete: Cascade)
+  tasks                 Task[]
+  calendarEvents        CalendarEvent[]
+
+  @@map("hearings")
+}
+
+// -------------------------------------------------------------
+// 5. DOCUMENTS & PHYSICAL CUSTODY REGISTER
+// -------------------------------------------------------------
+
+model Document {
+  id               String            @id @default(uuid())
+  matterId         String
+  name             String
+  originalFileName String
+  fileUrl          String
+  fileSize         Int
+  mimeType         String
+  category         String            @default("EVIDENCE") // PLEADING, MOTION, EVIDENCE, COURT_ORDER, CORRESPONDENCE, CONTRACT, ID, OTHER
+  isConfidential   Boolean           @default(false)
+  uploadedById     String
+  currentVersion   Int               @default(1)
+  tags             String?
+  notes            String?           @db.Text
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  matter           Matter            @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  uploadedBy       User              @relation("UploadedDocs", fields: [uploadedById], references: [id])
+  versions         DocumentVersion[]
+
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id            String   @id @default(uuid())
+  documentId    String
+  versionNumber Int
+  fileUrl       String
+  fileSize      Int
+  notes         String?  @db.Text
+  uploadedById  String
+  createdAt     DateTime @default(now())
+
+  document      Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploadedBy    User     @relation(fields: [uploadedById], references: [id])
+
+  @@map("document_versions")
+}
+
+model PhysicalDocumentRegister {
+  id                  String    @id @default(uuid())
+  matterId            String
+  title               String
+  documentType        String    // TITLE_DEED, SURVEY_PLAN, ORIGINAL_AGREEMENT, CERTIFICATE, COURT_ORDER, EXTRACT, OTHER
+  referenceNo         String?   // Deed number, Plan number, Reg number
+  receivedDate        DateTime  @default(now())
+  receivedFrom        String    // Person or Organization
+  receivedById        String    // Attorney or Staff who accepted custody
+  physicalLocation    String    // Cabinet A, Drawer 3, Safe Box #12
+  status              String    @default("IN_CUSTODY") // IN_CUSTODY, RETURNED, SENT_TO_COURT, TRANSFERRED
+  returnedDate        DateTime?
+  returnedTo          String?
+  acknowledgementNote String?   @db.Text
+  notes               String?   @db.Text
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  matter              Matter    @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  receivedBy          User      @relation("ReceivedByStaff", fields: [receivedById], references: [id])
+
+  @@map("physical_documents")
+}
+
+// -------------------------------------------------------------
+// 6. TASKS, WORKFLOW & MASTER CALENDAR
+// -------------------------------------------------------------
+
+model Task {
+  id            String         @id @default(uuid())
+  matterId      String?
+  courtCaseId   String?
+  hearingId     String?
+  title         String
+  description   String?        @db.Text
+  priority      String         @default("MEDIUM") // HIGH, MEDIUM, LOW
+  status        String         @default("PENDING") // PENDING, IN_PROGRESS, AWAITING_INFO, COMPLETED, OVERDUE
+  assignedToId  String
+  createdById   String
+  dueDate       DateTime
+  completedDate DateTime?
+  reminderDate  DateTime?
+  notes         String?        @db.Text
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  matter        Matter?        @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  courtCase     CourtCase?     @relation(fields: [courtCaseId], references: [id], onDelete: SetNull)
+  hearing       Hearing?       @relation(fields: [hearingId], references: [id], onDelete: SetNull)
+  assignedTo    User           @relation("AssignedUserTasks", fields: [assignedToId], references: [id])
+  createdBy     User           @relation("CreatedUserTasks", fields: [createdById], references: [id])
+
+  @@map("tasks")
+}
+
+model CalendarEvent {
+  id            String       @id @default(uuid())
+  title         String
+  eventType     String       @default("COURT_HEARING") // COURT_HEARING, APPOINTMENT, FILING_DEADLINE, INTERNAL_MEETING, FOLLOW_UP
+  startDate     DateTime
+  endDate       DateTime?
+  allDay        Boolean      @default(false)
+  location      String?
+  description   String?      @db.Text
+  matterId      String?
+  courtCaseId   String?
+  hearingId     String?
+  appointmentId String?
+  userId        String?
+  reminderDays  Int?         @default(1)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  matter        Matter?      @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  courtCase     CourtCase?   @relation(fields: [courtCaseId], references: [id], onDelete: SetNull)
+  hearing       Hearing?     @relation(fields: [hearingId], references: [id], onDelete: SetNull)
+  appointment   Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  user          User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("calendar_events")
+}
+
+model Communication {
+  id                String   @id @default(uuid())
+  matterId          String
+  clientId          String?
+  type              String   @default("PHONE_CALL") // PHONE_CALL, EMAIL, LETTER, MEETING, WHATSAPP, INTERNAL_NOTE
+  direction         String   @default("OUTGOING")   // INCOMING, OUTGOING, INTERNAL
+  subject           String
+  content           String   @db.Text
+  contactPerson     String?
+  communicationDate DateTime @default(now())
+  recordedById      String
+  createdAt         DateTime @default(now())
+
+  matter            Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  client            Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  recordedBy        User     @relation(fields: [recordedById], references: [id])
+
+  @@map("communications")
+}
+
+// -------------------------------------------------------------
+// 7. FINANCIALS, BILLING, INVOICES & PAYMENTS
+// -------------------------------------------------------------
+
+model Fee {
+  id          String        @id @default(uuid())
+  matterId    String
+  title       String
+  feeType     String        @default("APPEARANCE_FEE") // FIXED_FEE, HOURLY, APPEARANCE_FEE, CONSULTATION, DRAFTING, RETAINER
+  amount      Decimal       @db.Decimal(12, 2)
+  ratePerHour Decimal?      @db.Decimal(12, 2)
+  hoursSpent  Decimal?      @db.Decimal(6, 2)
+  date        DateTime      @default(now())
+  attorneyId  String
+  isBilled    Boolean       @default(false)
+  invoiceId   String?
+  createdAt   DateTime      @default(now())
+
+  matter      Matter        @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  attorney    User          @relation(fields: [attorneyId], references: [id])
+  invoiceItem InvoiceItem?
+
+  @@map("fees")
+}
+
+model Expense {
+  id          String        @id @default(uuid())
+  matterId    String
+  title       String
+  category    String        // COURT_FILING, STAMP_DUTY, PROCESS_SERVER, TRAVEL, PRINTING, COURIER, EXPERT_FEE, OTHER
+  amount      Decimal       @db.Decimal(12, 2)
+  receiptRef  String?
+  date        DateTime      @default(now())
+  paidBy      String?
+  isBillable  Boolean       @default(true)
+  isBilled    Boolean       @default(false)
+  invoiceId   String?
+  createdAt   DateTime      @default(now())
+
+  matter      Matter        @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  invoiceItem InvoiceItem?
+
+  @@map("expenses")
+}
+
+model Invoice {
+  id             String        @id @default(uuid())
+  invoiceNumber  String        @unique // e.g. INV-2026-0001
+  matterId       String
+  clientId       String
+  issueDate      DateTime      @default(now())
+  dueDate        DateTime
+  subtotal       Decimal       @db.Decimal(12, 2)
+  taxAmount      Decimal       @default(0.00) @db.Decimal(12, 2)
+  discountAmount Decimal       @default(0.00) @db.Decimal(12, 2)
+  totalAmount    Decimal       @db.Decimal(12, 2)
+  paidAmount     Decimal       @default(0.00) @db.Decimal(12, 2)
+  balanceDue     Decimal       @db.Decimal(12, 2)
+  status         String        @default("DRAFT") // DRAFT, ISSUED, PARTIALLY_PAID, PAID, OVERDUE, CANCELLED
+  notes          String?       @db.Text
+  terms          String?       @db.Text
+  createdById    String
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  matter         Matter        @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  client         Client        @relation(fields: [clientId], references: [id])
+  createdBy      User          @relation(fields: [createdById], references: [id])
+  items          InvoiceItem[]
+  payments       Payment[]
+
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id          String   @id @default(uuid())
+  invoiceId   String
+  description String
+  itemType    String   @default("FEE") // FEE, EXPENSE, OTHER
+  quantity    Decimal  @default(1.0) @db.Decimal(6, 2)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  amount      Decimal  @db.Decimal(12, 2)
+  feeId       String?  @unique
+  expenseId   String?  @unique
+
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  fee         Fee?     @relation(fields: [feeId], references: [id], onDelete: SetNull)
+  expense     Expense? @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+
+  @@map("invoice_items")
+}
+
+model Payment {
+  id            String    @id @default(uuid())
+  paymentNumber String    @unique // e.g. PAY-2026-0001
+  invoiceId     String
+  matterId      String
+  clientId      String
+  amount        Decimal   @db.Decimal(12, 2)
+  paymentDate   DateTime  @default(now())
+  paymentMethod String    @default("BANK_TRANSFER") // CASH, BANK_TRANSFER, CHEQUE, ONLINE, CREDIT_CARD
+  transactionRef String?
+  notes         String?   @db.Text
+  recordedById  String
+  createdAt     DateTime  @default(now())
+
+  invoice       Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  matter        Matter    @relation(fields: [matterId], references: [id])
+  client        Client    @relation(fields: [clientId], references: [id])
+  recordedBy    User      @relation(fields: [recordedById], references: [id])
+  receipt       Receipt?
+
+  @@map("payments")
+}
+
+model Receipt {
+  id            String   @id @default(uuid())
+  paymentId     String   @unique
+  receiptNumber String   @unique // e.g. REC-2026-0001
+  receiptDate   DateTime @default(now())
+  clientName    String
+  amount        Decimal  @db.Decimal(12, 2)
+  amountInWords String?
+  paymentMethod String
+  issuedById    String
+  createdAt     DateTime @default(now())
+
+  payment       Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  issuedBy      User     @relation(fields: [issuedById], references: [id])
+
+  @@map("receipts")
+}
+
+// -------------------------------------------------------------
+// 8. SYSTEM, AUDIT LOGS, NOTIFICATIONS & SETTINGS
+// -------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  action     String   // CREATE, UPDATE, DELETE, LOGIN, EXPORT, STATUS_CHANGE
+  entityType String   // CLIENT, MATTER, COURT_CASE, HEARING, DOCUMENT, INVOICE, PAYMENT, USER
+  entityId   String?
+  matterId   String?
+  details    String?  @db.Text
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("audit_logs")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  title     String
+  message   String   @db.Text
+  type      String   @default("INFO") // INFO, WARNING, ALERT, SUCCESS
+  linkUrl   String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  value       String   @db.Text
+  category    String   @default("GENERAL") // GENERAL, PRACTICE, NOTIFICATION, BILLING
+  description String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("system_settings")
+}
