@@ -11,6 +11,7 @@ package-lock.json
 # ===========================
 # Environment & Secrets
 # ===========================
+.env
 !.env.example
 *.pem
 *.key
@@ -53,6 +54,7 @@ desktop.ini
 # ===========================
 # IDE & Editor
 # ===========================
+.vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
 !.vscode/launch.json
@@ -77,4 +79,3 @@ jest.config.local.*
 *.bak
 *.swp
 .cache/
-config.bat
